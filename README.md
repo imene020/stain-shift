@@ -15,7 +15,7 @@ A pathology model trained on slides from one hospital is usually deployed in ano
 - **Macenko stain normalisation** (estimated stain vectors and concentration range mapped to a hospital-A reference), **HED stain augmentation** (random scaling of haematoxylin/eosin/DAB concentrations during training), **AdaBN** (BatchNorm statistics re-estimated on unlabelled target-hospital patches), and per-hospital z-scoring of gene expression (label-free batch correction).
 - Metrics: grade macro-F1 and calibration error (ECE), MSI AUROC. 1,200 training patches, 400 test patches per hospital, 2 seeds.
 
-## Results (`python run_all.py`, ~9 min on CPU)
+## Results
 
 **Tumour grade, macro-F1 (ECE in brackets)**
 
@@ -39,19 +39,22 @@ A pathology model trained on slides from one hospital is usually deployed in ano
 
 ![scores](results/scores.png)
 
-**Take-aways**
-1. A model that is perfect in its own hospital can fall to chance in another one, and it does so **confidently** (calibration error 0.60). Held-out accuracy from the training hospital says nothing about deployment.
+**What the results show**
+1. A model that is perfect in its own hospital can fall to chance in another one, and it does so **confidently** (calibration error 0.60). Held-out accuracy in the training hospital does not predict performance elsewhere.
 2. Stain normalisation alone recovers only part of the gap. Training with stain augmentation recovers almost all of it, and adapting BatchNorm statistics on unlabelled target patches closes it.
-3. For MSI the morphological signal is weak and fragile under stain shift (AUROC 0.58 at hospital B). Gene expression is stable once batch-corrected, and **fusing image and omics gives the best and most stable MSI prediction in every hospital**. That is the argument for multimodal models.
-4. Lesson learned while building it: BatchNorm running statistics estimated during augmented training were poor enough to wreck in-domain accuracy; re-estimating them on clean training data ("precise BN") fixed it. Evaluation pipelines need checks like this.
+3. For MSI the morphological signal is weak and fragile under stain shift (AUROC 0.58 at hospital B). Gene expression is stable once batch-corrected, and **fusing image and omics gives the best and most stable MSI prediction in every hospital**.
+4. BatchNorm running statistics estimated during augmented training were poor enough to wreck in-domain accuracy; re-estimating them on clean training data ("precise BN") fixed it.
 
 ## Limitations / next steps
 - Synthetic 64×64 patches with simple morphology: real whole-slide images need tiling, multiple-instance learning and foundation-model features (UNI, CONCH, Virchow), which this benchmark is designed to compare next.
 - Grade is easy here once colour is handled; real grading is harder and noisier. Add spatial omics, attention-based interpretability (which regions drive MSI), and per-hospital calibration.
 
-## Run
+## Reproducing the results
+
 ```bash
-pip install -e .
-pytest -q          # 7 tests
-python run_all.py  # writes results/
+pip install -e . pytest
+pytest -q
+python run_all.py
 ```
+
+`run_all.py` takes about 9 minutes on a CPU and writes the tables and figure to `results/`.
