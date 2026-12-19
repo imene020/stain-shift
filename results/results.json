@@ -1,0 +1,125 @@
+{
+  "seeds": [
+    0,
+    1
+  ],
+  "train_patches": 1200,
+  "test_patches_per_centre": 400,
+  "results": {
+    "A": {
+      "image: source only": {
+        "grade_macroF1": 1.0,
+        "grade_acc": 1.0,
+        "grade_ECE": 0.008,
+        "MSI_AUROC": 0.933
+      },
+      "image: Macenko normalisation": {
+        "grade_macroF1": 1.0,
+        "grade_acc": 1.0,
+        "grade_ECE": 0.008,
+        "MSI_AUROC": 0.924
+      },
+      "image: stain augmentation": {
+        "grade_macroF1": 0.999,
+        "grade_acc": 0.999,
+        "grade_ECE": 0.007,
+        "MSI_AUROC": 0.914
+      },
+      "image: stain aug + AdaBN": {
+        "grade_macroF1": 0.999,
+        "grade_acc": 0.999,
+        "grade_ECE": 0.008,
+        "MSI_AUROC": 0.914
+      },
+      "omics only": {
+        "grade_macroF1": 0.517,
+        "grade_acc": 0.525,
+        "grade_ECE": 0.16,
+        "MSI_AUROC": 0.906
+      },
+      "fusion: image (stain aug) + omics": {
+        "grade_macroF1": 1.0,
+        "grade_acc": 1.0,
+        "grade_ECE": 0.006,
+        "MSI_AUROC": 0.952
+      }
+    },
+    "B": {
+      "image: source only": {
+        "grade_macroF1": 0.507,
+        "grade_acc": 0.607,
+        "grade_ECE": 0.315,
+        "MSI_AUROC": 0.583
+      },
+      "image: Macenko normalisation": {
+        "grade_macroF1": 0.55,
+        "grade_acc": 0.666,
+        "grade_ECE": 0.235,
+        "MSI_AUROC": 0.573
+      },
+      "image: stain augmentation": {
+        "grade_macroF1": 0.975,
+        "grade_acc": 0.975,
+        "grade_ECE": 0.03,
+        "MSI_AUROC": 0.791
+      },
+      "image: stain aug + AdaBN": {
+        "grade_macroF1": 1.0,
+        "grade_acc": 1.0,
+        "grade_ECE": 0.008,
+        "MSI_AUROC": 0.878
+      },
+      "omics only": {
+        "grade_macroF1": 0.517,
+        "grade_acc": 0.525,
+        "grade_ECE": 0.16,
+        "MSI_AUROC": 0.906
+      },
+      "fusion: image (stain aug) + omics": {
+        "grade_macroF1": 0.944,
+        "grade_acc": 0.946,
+        "grade_ECE": 0.024,
+        "MSI_AUROC": 0.912
+      }
+    },
+    "C": {
+      "image: source only": {
+        "grade_macroF1": 0.207,
+        "grade_acc": 0.358,
+        "grade_ECE": 0.598,
+        "MSI_AUROC": 0.876
+      },
+      "image: Macenko normalisation": {
+        "grade_macroF1": 0.536,
+        "grade_acc": 0.659,
+        "grade_ECE": 0.257,
+        "MSI_AUROC": 0.869
+      },
+      "image: stain augmentation": {
+        "grade_macroF1": 0.984,
+        "grade_acc": 0.984,
+        "grade_ECE": 0.038,
+        "MSI_AUROC": 0.907
+      },
+      "image: stain aug + AdaBN": {
+        "grade_macroF1": 0.999,
+        "grade_acc": 0.999,
+        "grade_ECE": 0.01,
+        "MSI_AUROC": 0.915
+      },
+      "omics only": {
+        "grade_macroF1": 0.517,
+        "grade_acc": 0.525,
+        "grade_ECE": 0.16,
+        "MSI_AUROC": 0.906
+      },
+      "fusion: image (stain aug) + omics": {
+        "grade_macroF1": 0.991,
+        "grade_acc": 0.991,
+        "grade_ECE": 0.029,
+        "MSI_AUROC": 0.945
+      }
+    }
+  },
+  "runtime_s": 253
+}

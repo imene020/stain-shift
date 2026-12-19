@@ -1,0 +1,13 @@
+[project]
+name = "stain-shift"
+version = "0.1.0"
+description = "Multimodal colon-pathology models under stain and scanner shift between hospitals (PyTorch)"
+requires-python = ">=3.9"
+dependencies = ["numpy", "scipy", "scikit-learn", "torch", "matplotlib"]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["stainshift"]
