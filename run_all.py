@@ -1,70 +1,155 @@
-"""Train on hospital A, test on hospitals B and C (different stains, scanners, sequencing batch).
-Compares stain normalisation, stain augmentation, AdaBN and image+omics fusion. 2 seeds.
-Writes results/results.json, results/scores.png, results/examples.png."""
-import json, os, time
+"""Does a tumour classifier survive a change of hospital? Camelyon17-WILDS.
+
+Train on hospitals 1-3 (WILDS id_train), test on the same hospitals (id_val) and on two
+hospitals never seen in training: hospital 4 (ood_val) and hospital 5 (ood_test).
+
+Usage:
+  python run_all.py data                 cache the dataset summary
+  python run_all.py <config> <seed>      train one configuration with one seed
+  python run_all.py few_label <seed>     how many labelled target patches close the gap
+  python run_all.py collect              average the seeds into results.json
+
+Configurations: source_only, macenko, stain_aug, greyscale.
+Each is also evaluated with AdaBN (BatchNorm statistics re-fitted on unlabelled target patches).
+"""
+import json
+import os
+import sys
+import time
+
 import numpy as np
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-from stainshift.synth import dataset
-from stainshift.train import train, predict, scores, standardize_omics, adabn
-from stainshift.stain import reference, macenko_normalize
 
-SEEDS = [0, 1]
-CENTRES = ["A", "B", "C"]
-METHODS = ["image: source only", "image: Macenko normalisation", "image: stain augmentation",
-           "image: stain aug + AdaBN", "omics only", "fusion: image (stain aug) + omics"]
+from stainshift.data import colour_stats, load, subsample, to_float
+from stainshift.model import adapt_bn
+from stainshift.stain import normalize_batch, reference
+from stainshift.train import evaluate, train
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+RUNS = os.path.join(HERE, "results", "runs")
+OUT = os.path.join(HERE, "results", "results.json")
+
+N_TRAIN = 12000
+EPOCHS = 4
+SEEDS = (0, 1)
+TARGET = "ood_test"          # hospital 5: the hospital we must work on but never trained on
+N_ADAPT = 4000               # unlabelled / fine-tuning pool from the target hospital
+CONFIGS = ("source_only", "macenko", "stain_aug", "greyscale")
 
 
-def norm_all(X, ref):
-    return np.stack([macenko_normalize(x.transpose(1, 2, 0), ref).transpose(2, 0, 1) for x in X])
+def grey(x):
+    """uint8 (N,H,W,3) -> float32 (N,3,H,W) with the colour removed (luminance in all 3 channels)."""
+    f = to_float(x)
+    g = (0.299 * f[:, 0] + 0.587 * f[:, 1] + 0.114 * f[:, 2])[:, None]
+    return np.repeat(g, 3, axis=1)
 
 
-def main():
-    os.makedirs("results", exist_ok=True); t0 = time.time()
-    raw = {c: {m: [] for m in METHODS} for c in CENTRES}
-    for s in SEEDS:
-        X, O, G, M = dataset("A", 1200, 10 + s); Os = standardize_omics(O)
-        ref = reference([x.transpose(1, 2, 0) for x in X[:60]])
-        Xn = norm_all(X, ref)
-        models = {
-            "image: source only": train(X, Os, G, M, "image", epochs=15, seed=s),
-            "image: Macenko normalisation": train(Xn, Os, G, M, "image", epochs=15, seed=s),
-            "image: stain augmentation": train(X, Os, G, M, "image", aug=True, epochs=15, seed=s),
-            "omics only": train(X, Os, G, M, "omics", epochs=15, seed=s),
-            "fusion: image (stain aug) + omics": train(X, Os, G, M, "fusion", aug=True, epochs=15, seed=s)}
-        print("seed", s, "trained", round(time.time() - t0), "s")
-        for c in CENTRES:
-            Xt, Ot, Gt, Mt = dataset(c, 400, 500 + s); Ots = standardize_omics(Ot)
-            preds = {m: predict(models[m], Xt, Ots) for m in ["image: source only", "image: stain augmentation", "omics only",
-                                                             "fusion: image (stain aug) + omics"]}
-            preds["image: Macenko normalisation"] = predict(models["image: Macenko normalisation"], norm_all(Xt, ref), Ots)
-            preds["image: stain aug + AdaBN"] = predict(adabn(models["image: stain augmentation"], Xt, Ots), Xt, Ots)
-            for m, (pg, pm) in preds.items():
-                raw[c][m].append(scores(pg, pm, Gt, Mt))
-    summ = {c: {m: {k: round(float(np.mean([r[k] for r in v])), 3) for k in v[0]} for m, v in raw[c].items()} for c in CENTRES}
-    json.dump({"seeds": SEEDS, "train_patches": 1200, "test_patches_per_centre": 400, "results": summ,
-               "runtime_s": round(time.time() - t0)}, open("results/results.json", "w"), indent=2)
-    for c in CENTRES:
-        print(c); [print("  ", m, summ[c][m]) for m in METHODS]
+def make_prep(name, xtr):
+    """Preprocessing for a configuration. The Macenko reference uses training hospitals only."""
+    if name == "macenko":
+        ref = reference([p.astype(np.float32) / 255.0 for p in xtr[:200]])
+        return lambda b: normalize_batch(b, ref)
+    if name == "greyscale":
+        return grey
+    return None
 
-    fig, axs = plt.subplots(1, 2, figsize=(12, 4))
-    cols = {"A": "#7f8c8d", "B": "#2471a3", "C": "#c0392b"}; x = np.arange(len(METHODS)); w = 0.27
-    for ax, key, title in [(axs[0], "grade_macroF1", "tumour grade (macro-F1)"), (axs[1], "MSI_AUROC", "MSI status (AUROC)")]:
-        for k, c in enumerate(CENTRES):
-            ax.bar(x + (k - 1) * w, [summ[c][m][key] for m in METHODS], w, color=cols[c], label=f"hospital {c}" + (" (train)" if c == "A" else ""))
-        ax.set_xticks(x, [m.replace(": ", ":\n") for m in METHODS], fontsize=7); ax.set_title(title); ax.set_ylim(0, 1.05)
-    axs[0].legend(fontsize=8); fig.tight_layout(); fig.savefig("results/scores.png", dpi=150)
 
-    fig, ax = plt.subplots(2, 3, figsize=(7, 5))
-    X, *_ = dataset("A", 60, 10); ref = reference([x.transpose(1, 2, 0) for x in X])
-    for j, c in enumerate(CENTRES):
-        Xt, *_ = dataset(c, 1, 7)
-        ax[0, j].imshow(Xt[0].transpose(1, 2, 0)); ax[0, j].set_title(f"hospital {c}", fontsize=8)
-        ax[1, j].imshow(macenko_normalize(Xt[0].transpose(1, 2, 0), ref)); ax[1, j].set_title("Macenko-normalised", fontsize=8)
-        ax[0, j].axis("off"); ax[1, j].axis("off")
-    fig.tight_layout(); fig.savefig("results/examples.png", dpi=110)
+def eval_all(model, d, prep=None, adapt=False):
+    """Evaluate on the three held-out splits; with adapt=True re-fit BN on each target hospital."""
+    out = {}
+    for split in ("id_val", "ood_val", TARGET):
+        x, y = d[split]
+        m = adapt_bn(model, x[:N_ADAPT]) if adapt else model
+        out[split] = evaluate(m, x, y, prep=prep)
+    return out
+
+
+def run_config(name, seed):
+    t0 = time.time()
+    d = load()
+    xtr, ytr = d["train"]
+    prep = make_prep(name, xtr)
+    xs, ys = subsample(xtr, ytr, N_TRAIN, seed=seed)
+    m = train(xs, ys, epochs=EPOCHS, seed=seed, prep=prep, stain_aug=(name == "stain_aug"),
+              log=f"{name}/{seed}")
+    out = {name: eval_all(m, d, prep=prep), name + "+adabn": eval_all(m, d, prep=prep, adapt=True)}
+    save(f"{name}_{seed}", out)
+    import torch
+    torch.save(m.state_dict(), os.path.join(RUNS, f"{name}_{seed}.pt"))
+    print(json.dumps(out, indent=1), f"{time.time() - t0:.0f}s", flush=True)
+
+
+def run_few_label(seed):
+    """Start from the stain-augmented model + AdaBN, then add k labelled patches from hospital 5."""
+    import torch
+
+    from stainshift.model import PatchNet
+    t0 = time.time()
+    d = load()
+    xt, yt = d[TARGET]
+    base = PatchNet()
+    base.load_state_dict(torch.load(os.path.join(RUNS, f"stain_aug_{seed}.pt")))
+    out = {}
+    for k in (0, 10, 50, 200, 1000):
+        m = adapt_bn(base, xt[:N_ADAPT])
+        if k:
+            xk, yk = subsample(xt[:N_ADAPT], yt[:N_ADAPT], k, seed=seed)
+            m = train(xk, yk, epochs=12, bs=min(32, k), lr=5e-4, seed=seed, model=m)
+        out[str(k)] = evaluate(m, xt[N_ADAPT:], yt[N_ADAPT:])
+        print(k, out[str(k)], flush=True)
+    save(f"few_label_{seed}", {"few_label": out})
+    print(f"{time.time() - t0:.0f}s", flush=True)
+
+
+def save(tag, obj):
+    os.makedirs(RUNS, exist_ok=True)
+    json.dump(obj, open(os.path.join(RUNS, tag + ".json"), "w"), indent=1)
+
+
+def mean_runs(runs):
+    """Average a list of {split: {metric: value}}, keeping the spread across seeds."""
+    out = {}
+    for split in runs[0]:
+        out[split] = {}
+        for k in runs[0][split]:
+            v = [r[split][k] for r in runs]
+            out[split][k] = round(float(np.mean(v)), 4)
+            out[split][k + "_sd"] = round(float(np.std(v)), 4)
+    return out
+
+
+def collect():
+    d = load()
+    res = {"data": {s: {"n": int(len(y)), "tumour_rate": round(float(y.mean()), 3),
+                        "mean_rgb": [round(float(c), 3) for c in colour_stats(x)],
+                        "hospitals": {"train": "1-3", "id_val": "1-3", "ood_val": "4",
+                                      "ood_test": "5"}[s]}
+                    for s, (x, y) in d.items()},
+           "setup": {"n_train": N_TRAIN, "epochs": EPOCHS, "seeds": list(SEEDS),
+                     "patch_px": int(d["train"][0].shape[1]), "target": TARGET,
+                     "n_adapt": N_ADAPT},
+           "experiments": {}, "few_label": {}}
+    for name in CONFIGS:
+        for key in (name, name + "+adabn"):
+            runs = []
+            for s in SEEDS:
+                p = os.path.join(RUNS, f"{name}_{s}.json")
+                if os.path.exists(p):
+                    runs.append(json.load(open(p))[key])
+            if runs:
+                res["experiments"][key] = mean_runs(runs)
+    fl = [json.load(open(os.path.join(RUNS, f"few_label_{s}.json")))["few_label"]
+          for s in SEEDS if os.path.exists(os.path.join(RUNS, f"few_label_{s}.json"))]
+    if fl:
+        res["few_label"] = mean_runs(fl)
+    json.dump(res, open(OUT, "w"), indent=1)
+    print(json.dumps(res, indent=1), flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    cmd = sys.argv[1]
+    if cmd == "collect":
+        collect()
+    elif cmd == "few_label":
+        run_few_label(int(sys.argv[2]))
+    else:
+        run_config(cmd, int(sys.argv[2]))

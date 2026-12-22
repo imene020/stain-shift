@@ -1,60 +1,129 @@
 # stain-shift
 
-**Multimodal colon-pathology models that have to work in a hospital they were not trained in.**
+**A tumour classifier that scores 0.999 AUROC at home scores 0.54 at the next hospital. This
+measures how far four standard fixes actually get you, and what it costs to just label a few
+patches instead.**
 
-A pathology model trained on slides from one hospital is usually deployed in another, where the H&E staining protocol, the scanner and the sequencing lab are different. This project builds a controlled benchmark for that problem and compares the standard fixes, for two colorectal-cancer tasks: **tumour grade** (1–3) and **MSI status** (microsatellite instability, which decides immunotherapy).
+Histopathology slides are stained and scanned differently in every hospital. A model trained in
+one place is routinely deployed in another, and the usual answer to the resulting drop is stain
+normalisation, stain augmentation or BatchNorm adaptation. This repository runs all four on real
+data, with the held-out hospitals genuinely held out, and reports what each one does — including
+when it makes things worse.
 
-## Data (fully synthetic, with known ground truth)
-`stainshift/synth.py` generates 64×64 H&E patches from **stain concentration maps** (haematoxylin for nuclei, eosin for stroma) and converts them to RGB with the **Beer–Lambert law** and a hospital-specific stain matrix. This is the physical mechanism behind real stain variation.
-- **Grade:** higher grade means more, larger and more irregular nuclei, and loss of gland lumens.
-- **MSI-high:** more tumour-infiltrating lymphocytes (small dark round nuclei) and a weak immune/interferon signature in a 40-gene expression vector.
-- **Hospitals:** A (training), B (different stain vectors, stronger haematoxylin, scanner blur), C (different eosin hue, yellowish background). Each hospital also adds its own batch effect to gene expression. Test sets use the same tissue layouts across hospitals, so differences come only from the acquisition.
+![Patches from three hospitals, raw, Macenko-normalised and in greyscale](results/examples.png)
 
-## Methods
-- Small CNN (PyTorch, BatchNorm) with two heads (grade, MSI), an omics MLP, and **late fusion** of image and omics embeddings.
-- **Macenko stain normalisation** (estimated stain vectors and concentration range mapped to a hospital-A reference), **HED stain augmentation** (random scaling of haematoxylin/eosin/DAB concentrations during training), **AdaBN** (BatchNorm statistics re-estimated on unlabelled target-hospital patches), and per-hospital z-scoring of gene expression (label-free batch correction).
-- Metrics: grade macro-F1 and calibration error (ECE), MSI AUROC. 1,200 training patches, 400 test patches per hospital, 2 seeds.
+## Data
+
+[Camelyon17-WILDS](https://wilds.stanford.edu/datasets/#camelyon17) — lymph-node H&E patches
+labelled tumour / normal, collected in five Dutch hospitals. The WILDS splits are domain splits,
+so the hospital is the shift:
+
+| split | hospitals | patches used |
+|---|---|---|
+| `id_train` | 1, 2, 3 | 20,000 (12,000 per run) |
+| `id_val` | 1, 2, 3 | 6,000 |
+| `ood_val` | 4 | 6,000 |
+| `ood_test` | 5 | 12,000 |
+
+Downloaded from the Hugging Face mirror `jxie/camelyon17`, class-balanced, resized to 64x64 and
+cached as uint8 (`python extract.py`, ~480 MB). Everything below runs on 2 CPU cores.
+
+## Method
+
+A 4-block batch-normalised CNN (≈ 180k parameters), 4 epochs, Adam with cosine decay, flip and
+90-degree rotation augmentation, two seeds. Four training configurations:
+
+- **source_only** — raw RGB, nothing else.
+- **macenko** — Macenko stain normalisation onto a reference estimated from *training-hospital*
+  patches only, applied at train and test time (`stainshift/stain.py`).
+- **stain_aug** — random per-image scaling and shifting of the H, E and D concentrations
+  (Tellez-style HED jitter) during training.
+- **greyscale** — the colour is deleted entirely. This is the control: it asks how much of the
+  model's accuracy was ever about the tissue.
+
+Each trained model is also evaluated with **AdaBN**: the BatchNorm running statistics are
+re-estimated on 4,000 *unlabelled* patches from the target hospital, with the weights untouched.
 
 ## Results
 
-**Tumour grade, macro-F1 (ECE in brackets)**
+AUROC, tumour vs normal, mean of 2 seeds.
 
-| method | hospital A (train) | hospital B | hospital C |
+| configuration | hospitals 1-3 (seen) | hospital 4 (unseen) | hospital 5 (unseen) |
 |---|---|---|---|
-| image, source only | 1.00 (0.01) | 0.51 (0.32) | **0.21 (0.60)** |
-| image, Macenko normalisation | 1.00 | 0.55 | 0.54 |
-| image, stain augmentation | 1.00 | 0.98 | 0.98 |
-| image, stain augmentation + AdaBN | 1.00 | **1.00** | **1.00** |
-| omics only | 0.52 | 0.52 | 0.52 |
-| fusion (image with stain aug + omics) | 1.00 | 0.94 | 0.99 |
+| source_only | **0.999** | 0.780 | **0.543** |
+| source_only + AdaBN | 0.999 | 0.876 | 0.507 |
+| macenko | 0.994 | 0.535 | 0.834 |
+| macenko + AdaBN | 0.992 | 0.562 | 0.738 |
+| stain_aug | 0.996 | 0.375 | 0.536 |
+| stain_aug + AdaBN | 0.997 | 0.869 | 0.741 |
+| greyscale | 0.993 | 0.638 | **0.857** |
+| greyscale + AdaBN | 0.973 | 0.893 | 0.725 |
 
-**MSI status, AUROC**
+![AUROC per hospital for each fix, and the few-label curve](results/scores.png)
 
-| method | A | B | C |
-|---|---|---|---|
-| image, source only | 0.93 | **0.58** | 0.88 |
-| image, stain augmentation + AdaBN | 0.91 | 0.88 | 0.92 |
-| omics only | 0.91 | 0.91 | 0.91 |
-| **fusion (image + omics)** | **0.95** | **0.91** | **0.95** |
+**1. The drop is total, not partial.** 0.988 accuracy and 0.999 AUROC on the training hospitals;
+0.500 accuracy and 0.543 AUROC on hospital 5 — a coin flip. Nothing in the in-distribution
+validation score predicts this.
 
-![scores](results/scores.png)
+**2. Deleting the colour beats every colour-correction method.** Greyscale is the best
+source-only configuration on hospital 5 (0.857) while losing almost nothing at home (0.993). The
+colour-blind model cannot be reading the stain, so most of what the RGB model learned was the
+stain and not the tissue.
 
-**What the results show**
-1. A model that is perfect in its own hospital can fall to chance in another one, and it does so **confidently** (calibration error 0.60). Held-out accuracy in the training hospital does not predict performance elsewhere.
-2. Stain normalisation alone recovers only part of the gap. Training with stain augmentation recovers almost all of it, and adapting BatchNorm statistics on unlabelled target patches closes it.
-3. For MSI the morphological signal is weak and fragile under stain shift (AUROC 0.58 at hospital B). Gene expression is stable once batch-corrected, and **fusing image and omics gives the best and most stable MSI prediction in every hospital**.
-4. BatchNorm running statistics estimated during augmented training were poor enough to wreck in-domain accuracy; re-estimating them on clean training data ("precise BN") fixed it.
+**3. Every fix helps one unseen hospital and hurts the other.** Macenko takes hospital 5 from
+0.543 to 0.834 and simultaneously takes hospital 4 from 0.780 down to 0.535. AdaBN is the mirror
+image: hospital 4 up to 0.876, hospital 5 down to 0.507. Stain augmentation alone is worse than
+doing nothing on both. Validating a domain-adaptation method on one held-out hospital tells you
+very little about the next one.
 
-## Limitations / next steps
-- Synthetic 64×64 patches with simple morphology: real whole-slide images need tiling, multiple-instance learning and foundation-model features (UNI, CONCH, Virchow), which this benchmark is designed to compare next.
-- Grade is easy here once colour is handled; real grading is harder and noisier. Add spatial omics, attention-based interpretability (which regions drive MSI), and per-hospital calibration.
+**4. Ten labelled patches from the new hospital are worth more than all of it.** Fine-tuning the
+stain-augmented + AdaBN model on patches from hospital 5 (fine-tuning pool strictly disjoint from
+the 8,000 evaluation patches):
 
-## Reproducing the results
+| labelled patches | 0 | 10 | 50 | 200 | 1000 |
+|---|---|---|---|---|---|
+| AUROC | 0.743 | 0.937 | 0.964 | 0.977 | **0.991** |
+| accuracy | 0.689 | 0.852 | 0.813 | 0.922 | 0.956 |
+
+Ten labelled patches add more AUROC (+0.19) than any unsupervised method in the table. Two
+hundred recover almost everything. For a clinic the practical answer is a short annotation
+session, not a domain-adaptation pipeline — and the deployment plan should say so.
+
+## What this does not show
+
+Two seeds, one small architecture, 64x64 patches and a 12,000-patch training set, so the absolute
+numbers are below what a ResNet on full 96x96 WILDS data reaches. The *ordering* is the result,
+and the spread across seeds is reported in `results/results.json` (`stain_aug` on hospital 5 and
+`greyscale + AdaBN` are the unstable ones, sd ≈ 0.05 and 0.15 — stated rather than hidden).
+Hospital identity comes from the WILDS split, so hospitals 1-3 are not separated from one another.
+
+## Run it
 
 ```bash
-pip install -e . pytest
-pytest -q
-python run_all.py
+pip install -e .
+python extract.py                 # download and cache the patches (~480 MB)
+python run_all.py source_only 0   # one configuration, one seed (~4 min on 2 CPU cores)
+python run_all.py few_label 0
+python run_all.py collect         # average the seeds -> results/results.json
+python figures.py
+pytest -q                         # 9 tests
 ```
 
-`run_all.py` takes about 9 minutes on a CPU and writes the tables and figure to `results/`.
+The tests check the things the conclusions rest on: that the splits really are the WILDS hospital
+domains and are class-balanced, that the hospitals differ in the raw pixels before any model sees
+them, that Macenko normalisation actually moves a patch's stain vectors towards the reference,
+that AdaBN changes the BatchNorm statistics and no weights, that the few-label fine-tuning pool is
+disjoint from the evaluation patches, and that the AUROC implementation matches its definition.
+
+## Layout
+
+```
+extract.py              download and cache Camelyon17-WILDS patches
+run_all.py              the experiments, one configuration per invocation
+figures.py              results/examples.png, results/scores.png
+stainshift/data.py      loading, batching, balanced subsampling
+stainshift/stain.py     Macenko normalisation, HED jitter
+stainshift/model.py     the CNN, AdaBN, prediction
+stainshift/train.py     training loop, AUROC, evaluation
+tests/                  9 tests
+```

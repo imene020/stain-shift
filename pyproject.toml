@@ -1,9 +1,9 @@
 [project]
 name = "stain-shift"
-version = "0.1.0"
-description = "Multimodal colon-pathology models under stain and scanner shift between hospitals (PyTorch)"
+version = "0.2.0"
+description = "Does an H&E tumour classifier survive a change of hospital? Camelyon17-WILDS stain-shift study"
 requires-python = ">=3.9"
-dependencies = ["numpy", "scipy", "scikit-learn", "torch", "matplotlib"]
+dependencies = ["numpy", "torch", "matplotlib", "pillow", "pyarrow", "huggingface_hub"]
 
 [build-system]
 requires = ["setuptools>=61"]

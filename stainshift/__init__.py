@@ -1,2 +1,2 @@
-"""stain-shift: multimodal colon-pathology models under stain/scanner shift between hospitals."""
-__version__ = "0.1.0"
+"""stain-shift: does an H&E tumour classifier survive a change of hospital? (Camelyon17-WILDS)."""
+__version__ = "0.2.0"

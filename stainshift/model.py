@@ -1,4 +1,5 @@
-"""Image CNN, omics MLP and late-fusion model with two heads: grade (3 classes) and MSI (binary)."""
+"""A small batch-normalised CNN for 64x64 H&E patches (tumour vs normal)."""
+import numpy as np
 import torch
 import torch.nn as nn
 
@@ -7,37 +8,50 @@ def conv(i, o):
     return nn.Sequential(nn.Conv2d(i, o, 3, padding=1), nn.BatchNorm2d(o), nn.ReLU(), nn.MaxPool2d(2))
 
 
-class ImageNet(nn.Module):
-    def __init__(self, d=64):
+class PatchNet(nn.Module):
+    """4 conv blocks -> global average pool -> 1 logit. BatchNorm is kept so AdaBN is possible."""
+
+    def __init__(self, width=24, in_ch=3):
         super().__init__()
-        self.f = nn.Sequential(conv(3, 16), conv(16, 32), conv(32, 64), conv(64, d), nn.AdaptiveAvgPool2d(1), nn.Flatten())
-        self.d = d
+        w = width
+        self.f = nn.Sequential(conv(in_ch, w), conv(w, 2 * w), conv(2 * w, 4 * w), conv(4 * w, 4 * w),
+                               nn.AdaptiveAvgPool2d(1), nn.Flatten())
+        self.head = nn.Linear(4 * w, 1)
 
     def forward(self, x):
-        return self.f(x)
+        return self.head(self.f(x)).squeeze(1)
 
 
-class OmicsNet(nn.Module):
-    def __init__(self, n_in, d=32):
-        super().__init__()
-        self.f = nn.Sequential(nn.Linear(n_in, 64), nn.ReLU(), nn.Dropout(0.2), nn.Linear(64, d), nn.ReLU())
-        self.d = d
+def reset_bn(model):
+    """Clear the running BatchNorm statistics so they can be re-estimated on another hospital (AdaBN)."""
+    for m in model.modules():
+        if isinstance(m, nn.BatchNorm2d):
+            m.reset_running_stats()
+            m.momentum = None          # cumulative average over the passes we make
+    return model
 
-    def forward(self, o):
-        return self.f(o)
+
+@torch.no_grad()
+def adapt_bn(model, x, bs=256, passes=1):
+    """Re-estimate BatchNorm statistics on *unlabelled* target patches. Weights are untouched."""
+    import copy
+
+    from .data import to_float
+    m = reset_bn(copy.deepcopy(model)).train()
+    for _ in range(passes):
+        for i in range(0, len(x), bs):
+            m(torch.from_numpy(to_float(x[i:i + bs])))
+    return m.eval()
 
 
-class Model(nn.Module):
-    """mode: 'image', 'omics' or 'fusion' (concatenated embeddings)."""
-    def __init__(self, mode="image", n_genes=40):
-        super().__init__()
-        self.mode = mode
-        self.img = ImageNet() if mode in ("image", "fusion") else None
-        self.om = OmicsNet(n_genes) if mode in ("omics", "fusion") else None
-        d = (self.img.d if self.img else 0) + (self.om.d if self.om else 0)
-        self.grade = nn.Linear(d, 3); self.msi = nn.Linear(d, 1)
-
-    def forward(self, x, o):
-        z = [m(v) for m, v in ((self.img, x), (self.om, o)) if m is not None]
-        z = torch.cat(z, 1)
-        return self.grade(z), self.msi(z).squeeze(1)
+@torch.no_grad()
+def predict(model, x, bs=512, prep=None):
+    """Sigmoid probabilities for a uint8 patch stack."""
+    from .data import to_float
+    model.eval()
+    out = []
+    for i in range(0, len(x), bs):
+        b = x[i:i + bs]
+        b = to_float(b) if prep is None else prep(b)
+        out.append(torch.sigmoid(model(torch.from_numpy(b))).numpy())
+    return np.concatenate(out)

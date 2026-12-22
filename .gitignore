@@ -1,4 +1,6 @@
 __pycache__/
 *.egg-info/
 .pytest_cache/
-run.log
+*.log
+results/patches.npz
+results/runs/*.pt

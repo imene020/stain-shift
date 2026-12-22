@@ -37,6 +37,14 @@ def macenko_normalize(rgb, ref):
     return np.clip(out, 0, 1).astype(np.float32)
 
 
+def normalize_batch(x_uint8, ref):
+    """Macenko-normalise a uint8 patch stack (N,H,W,3) onto `ref`; returns float32 (N,3,H,W)."""
+    out = np.empty((len(x_uint8), 3) + x_uint8.shape[1:3], dtype=np.float32)
+    for i, p in enumerate(x_uint8):
+        out[i] = macenko_normalize(p.astype(np.float32) / 255.0, ref).transpose(2, 0, 1)
+    return out
+
+
 def reference(images):
     """Pool reference stain parameters from several (H,W,3) source images."""
     ps = [p for p in (macenko_params(im) for im in images) if p is not None]
